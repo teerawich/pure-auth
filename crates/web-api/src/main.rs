@@ -1,47 +1,11 @@
-use std::collections::HashMap;
-use std::env;
+mod config;
+
 use std::sync::Arc;
 use anyhow::{Context, Result};
 use auth_core::JwtVerifier;
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-
-#[derive(Debug)]
-struct AppConfig {
-    issuer: String,
-    audience: String,
-    keys: HashMap<String, Vec<u8>>,
-}
-
-impl AppConfig {
-    fn from_env() -> Result<Self>{
-        dotenvy::dotenv().ok();
-
-        let issuer = env::var("JWT_ISSUER").context("JWT_ISSUER is missing in .env")?;
-        let audience = env::var("JWT_AUDIENCE").context("JWT_AUDIENCE is missing in .env")?;
-        let keys_str = env::var("JWT_KEYS").context("JWT_KEYS is missing in .env")?;
-
-        let mut keys = HashMap::new();
-
-        for pair in keys_str.split(",") {
-            if let Some((kid, path)) = pair.split_once(':') {
-                let kid = kid.trim().to_string();
-                let path = path.trim();
-
-                let pem = std::fs::read(path)
-                        .with_context(|| format!("Failed to read key [{}] at path [{}]", kid, path))?;
-                
-                keys.insert(kid, pem);
-            }
-        }
-        
-        if keys.is_empty() {
-            anyhow::bail!("No key was loaded. Check your JWT_KEYS format (kid:path)");
-        }
-
-        Ok(AppConfig{issuer, audience, keys})
-    }
-}
+use config::AppConfig;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -51,7 +15,7 @@ async fn main() -> Result<()> {
         .init();
     
         info!("Initializing Web API Server...");
-        let config = AppConfig::from_env().context("Configuration error")?;
+        let config = AppConfig::from_env()?;
         
         info!("Config loaded: Issuer={}, audience={}", config.issuer, config.audience);
         let verifier = JwtVerifier::new(config.keys, config.issuer, config.audience)
@@ -63,4 +27,52 @@ async fn main() -> Result<()> {
         info!("Server is ready to start");
 
         Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_parse_keys_valid_format() -> Result<()> {
+        let mut temp_key = NamedTempFile::new()?;
+        writeln!(temp_key, "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----")?;
+        let path = temp_key.path().to_str().unwrap();
+
+        let env_val = format!("v1:{}", path);
+
+        let mut keys = HashMap::new();
+        for pair in env_val.split(",") {
+            if let Some((kid, p)) = pair.split_once(':') {
+                let content = std::fs::read(p.trim())?;
+                keys.insert(kid.to_string(), content);
+            }
+        }
+
+        assert!(keys.contains_key("v1"));
+
+        let key_content = keys.get("v1").expect("Key v1 should exist");
+        assert!(!key_content.is_empty(), "Key content should not be empty");
+        
+        Ok(())
+    }
+
+    #[test]
+    fn test_parse_key_invalid_format() {
+        let invalid_env = "v1-without-colon-path";
+        let mut keys = HashMap::new();
+
+        for pair in invalid_env.split(",") {
+            if let Some((kid, p)) = pair.split_once(":") {
+                let content = std::fs::read(p.trim()).ok();
+                if let Some(c) = content {
+                    keys.insert(kid.to_string(), c);
+                }
+            }
+        }
+
+        assert!(keys.is_empty(), "HashMap should be empty for invalid format");
+    }
 }
