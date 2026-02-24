@@ -8,7 +8,7 @@ pub enum AuthError {
     #[error("Invalid token header format")]
     InvalidHeader,
 
-    #[error("Missing 'kid' (Key ID)  in token header")]
+    #[error("Missing 'kid' (Key ID) in token header")]
     MissingKid,
 
     #[error("Key ID not found in authorized store")]
@@ -64,6 +64,10 @@ impl JwtVerifier {
 
         Ok(token_data.claims)
     }
+
+    pub fn key_count(&self) -> usize {
+        self.keys.len()
+    } 
 }
 
 #[cfg(test)]
